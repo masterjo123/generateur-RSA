@@ -1,0 +1,277 @@
+import React, { useState } from 'react';
+import { LayoutGrid, Download, Eye, EyeOff, PlusCircle, Trash2, FileStack, RefreshCw } from 'lucide-react';
+import InputSection from '../components/InputSection';
+import MatrixBlock from '../components/MatrixBlock';
+import AssetsSection from '../components/AssetsSection';
+import GoogleAdPreview from '../components/GoogleAdPreview';
+import { MATRIX_DEFINITIONS, TOOL_COSTS } from '../constants';
+import { MatrixData, ExtractionFormData } from '../types';
+import { generateAdsMatrix } from '../services/geminiService';
+import { consumeCredits } from '../services/authService';
+
+// Initial empty state with new fields
+const initialMatrix: MatrixData = {
+  blockA: { kw1: '', kw2: '', kwStandard: '' },
+  blockB: { sectorA: '', sectorB: '', location: '' },
+  blockC: { arg1: '', arg2: '', arg3: '' },
+  blockD: { price: '', ctaHard: '', ctaSoft: '' },
+  blockE: { proofA: '', proofB: '', brand: '' },
+  descriptions: ['', '', '', ''],
+  sitelinks: ['', '', '', '', '', ''],
+  callouts: ['', '', '', '', '', '']
+};
+
+const AdsMatrixApp: React.FC = () => {
+  const [description, setDescription] = useState('');
+  const [url, setUrl] = useState('');
+  const [matrixData, setMatrixData] = useState<MatrixData>(initialMatrix);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [showPreview, setShowPreview] = useState(false);
+  
+  // BATCH STATE
+  const [savedMatrices, setSavedMatrices] = useState<MatrixData[]>([]);
+
+  const handleGenerate = async (data?: ExtractionFormData) => {
+    setLoading(true);
+    setError(null);
+    
+    try {
+      // 1. Credit Check & Consumption
+      await consumeCredits(TOOL_COSTS.text_complex, 'Générateur RSA');
+
+      const input = data || description;
+      
+      if (typeof input === 'string' && !input.trim()) {
+         setLoading(false);
+         return;
+      }
+
+      const result = await generateAdsMatrix(input, url);
+      
+      const safeData: MatrixData = {
+          blockA: { ...initialMatrix.blockA, ...(result.blockA || {}) },
+          blockB: { ...initialMatrix.blockB, ...(result.blockB || {}) },
+          blockC: { ...initialMatrix.blockC, ...(result.blockC || {}) },
+          blockD: { ...initialMatrix.blockD, ...(result.blockD || {}) },
+          blockE: { ...initialMatrix.blockE, ...(result.blockE || {}) },
+          descriptions: Array.isArray(result.descriptions) ? result.descriptions.map(d => String(d || '')) : initialMatrix.descriptions,
+          sitelinks: Array.isArray(result.sitelinks) ? result.sitelinks.map(s => String(s || '')) : initialMatrix.sitelinks,
+          callouts: Array.isArray(result.callouts) ? result.callouts.map(c => String(c || '')) : initialMatrix.callouts,
+      };
+
+      setMatrixData(safeData);
+      setShowPreview(true);
+    } catch (err: any) {
+      console.error(err);
+      setError(err.message || "Une erreur est survenue lors de la génération.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMatrixChange = (blockId: keyof MatrixData, key: string, value: string) => {
+    setMatrixData(prev => ({
+      ...prev,
+      [blockId]: {
+        // @ts-ignore
+        ...prev[blockId],
+        [key]: value
+      }
+    }));
+  };
+
+  const handleAssetChange = (type: 'descriptions' | 'sitelinks' | 'callouts', index: number, value: string) => {
+    setMatrixData(prev => {
+      const newArray = [...(prev[type] || [])];
+      newArray[index] = value;
+      return {
+        ...prev,
+        [type]: newArray
+      };
+    });
+  };
+
+  const addToBatch = () => {
+      setSavedMatrices(prev => [...prev, JSON.parse(JSON.stringify(matrixData))]);
+  };
+
+  const clearBatch = () => {
+      if (confirm("Vider la liste des annonces sauvegardées ?")) {
+          setSavedMatrices([]);
+      }
+  };
+
+  const exportBatchToCSV = () => {
+      if (savedMatrices.length === 0) return;
+      
+      const headers = ["ID", "Type", "Label/ID", "Content"];
+      const rows: string[] = [];
+
+      savedMatrices.forEach((matrix, index) => {
+          const adId = index + 1;
+          // Matrix
+          MATRIX_DEFINITIONS.forEach(block => {
+            block.slots.forEach(slot => {
+              // @ts-ignore
+              const content = matrix[block.id]?.[slot.key] || "";
+              rows.push(`${adId},"Titre (Matrice)","${slot.label}","${String(content).replace(/"/g, '""')}"`);
+            });
+          });
+          // Assets
+          (matrix.descriptions || []).forEach((d, i) => rows.push(`${adId},"Description","Desc ${i+1}","${String(d || '').replace(/"/g, '""')}"`));
+          (matrix.sitelinks || []).forEach((s, i) => rows.push(`${adId},"Lien Annexe","Lien ${i+1}","${String(s || '').replace(/"/g, '""')}"`));
+          (matrix.callouts || []).forEach((c, i) => rows.push(`${adId},"Accroche","Accroche ${i+1}","${String(c || '').replace(/"/g, '""')}"`));
+          // Separator
+          rows.push(`${adId},"---","---","---"`);
+      });
+
+      const csvContent = [headers.join(','), ...rows].join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.setAttribute('href', url);
+      link.setAttribute('download', `google_ads_batch_export_${savedMatrices.length}_ads.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+  };
+
+  const exportToCSV = () => {
+    // Export single current matrix
+    const headers = ["Type", "Label/ID", "Content"];
+    const rows: string[] = [];
+
+    MATRIX_DEFINITIONS.forEach(block => {
+      block.slots.forEach(slot => {
+        // @ts-ignore
+        const content = matrixData[block.id]?.[slot.key] || "";
+        rows.push(`"Titre (Matrice)","${slot.label}","${String(content).replace(/"/g, '""')}"`);
+      });
+    });
+
+    (matrixData.descriptions || []).forEach((d, i) => rows.push(`"Description","Desc ${i+1}","${String(d || '').replace(/"/g, '""')}"`));
+    (matrixData.sitelinks || []).forEach((s, i) => rows.push(`"Lien Annexe","Lien ${i+1}","${String(s || '').replace(/"/g, '""')}"`));
+    (matrixData.callouts || []).forEach((c, i) => rows.push(`"Accroche","Accroche ${i+1}","${String(c || '').replace(/"/g, '""')}"`));
+
+    const csvContent = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.setAttribute('href', url);
+    link.setAttribute('download', 'google_ads_single_export.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  return (
+    <div className="pb-12">
+      <div className="max-w-3xl mx-auto">
+          <div className="text-center mb-8">
+            <h2 className="text-3xl font-bold text-slate-800 mb-2">Générez vos annonces Google Ads</h2>
+            <p className="text-slate-600">
+              Créez une annonce RSA parfaite : 15 Titres, 4 Descriptions et Extensions en un clic.
+            </p>
+          </div>
+
+          <InputSection 
+            description={description}
+            setDescription={setDescription}
+            url={url}
+            setUrl={setUrl}
+            onGenerate={handleGenerate}
+            loading={loading}
+          />
+
+          {error && (
+            <div className="mb-6 p-4 bg-red-50 border border-red-200 text-red-700 rounded-lg text-sm">
+              {error}
+            </div>
+          )}
+        </div>
+
+        {/* Matrix Grid */}
+        <div className="mt-8">
+           <div className="flex items-center justify-between mb-6 sticky top-20 z-20 bg-slate-50 py-4 border-b border-slate-200/50 backdrop-blur-sm">
+              <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                <span className="w-2 h-6 bg-blue-600 rounded-full"></span>
+                Matrice des 15 Titres
+              </h3>
+              
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => setShowPreview(!showPreview)}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg font-bold text-xs transition-all border ${
+                    showPreview 
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-md' 
+                      : 'bg-white text-slate-600 border-slate-200 hover:border-blue-400'
+                  }`}
+                >
+                  {showPreview ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {showPreview ? 'Masquer' : 'Aperçu'}
+                </button>
+
+                <div className="h-8 w-px bg-slate-300 mx-1"></div>
+
+                <button 
+                   onClick={addToBatch}
+                   className="flex items-center gap-2 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-2 rounded-lg transition-colors"
+                >
+                   <PlusCircle className="w-4 h-4" /> Ajouter au CSV ({savedMatrices.length})
+                </button>
+
+                {savedMatrices.length > 0 && (
+                    <>
+                        <button 
+                           onClick={exportBatchToCSV}
+                           className="flex items-center gap-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 border border-emerald-600 px-3 py-2 rounded-lg shadow-sm transition-colors"
+                        >
+                           <FileStack className="w-4 h-4" /> Exporter le Batch ({savedMatrices.length})
+                        </button>
+                        <button onClick={clearBatch} className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors" title="Vider le batch">
+                           <Trash2 className="w-4 h-4" />
+                        </button>
+                    </>
+                )}
+
+                {savedMatrices.length === 0 && (
+                    <button 
+                      onClick={exportToCSV}
+                      className="flex items-center gap-2 text-xs font-bold text-slate-600 hover:text-blue-600 transition-colors bg-white border border-slate-200 px-3 py-2 rounded-lg shadow-sm hover:shadow"
+                    >
+                      <Download className="w-4 h-4" />
+                      Export Simple
+                    </button>
+                )}
+              </div>
+           </div>
+
+           {/* Live Preview Section */}
+           {showPreview && (
+             <GoogleAdPreview data={matrixData} url={url} />
+           )}
+
+           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-6">
+             {MATRIX_DEFINITIONS.map((def) => (
+               <MatrixBlock
+                 key={def.id}
+                 definition={def}
+                 // @ts-ignore
+                 data={matrixData[def.id]}
+                 onChange={handleMatrixChange}
+               />
+             ))}
+           </div>
+
+           {/* Nouvelle Section Assets */}
+           <AssetsSection 
+             data={matrixData}
+             onAssetChange={handleAssetChange}
+           />
+        </div>
+    </div>
+  );
+};
+
+export default AdsMatrixApp;
